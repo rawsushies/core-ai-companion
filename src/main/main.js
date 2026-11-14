@@ -2623,14 +2623,18 @@ async function startAgent(goal, { remote = false, instructions = '', mission = n
   });
   let r;
   // The STOP file halts a step in progress too, not only the next one.
-  const stopPoll = setInterval(() => { try { if (fs.existsSync(stopFile())) { if (missionEngine) missionEngine.stop('the STOP file'); stopAgent('the STOP file'); } } catch {} }, 250);
+  const checkStop = () => { try { if (fs.existsSync(stopFile())) { if (missionEngine) missionEngine.stop('the STOP file'); stopAgent('the STOP file'); } } catch {} };
+  const stopPoll = setInterval(checkStop, 250); // fallback: file watching can miss events on some file systems
+  // Watching the data folder reacts the moment STOP appears, instead of up to a poll later.
+  let stopWatch = null;
+  try { stopWatch = fs.watch(path.dirname(stopFile()), (ev, name) => { if (!name || String(name) === path.basename(stopFile())) checkStop(); }); stopWatch.on('error', () => {}); } catch {}
   // A mission stopped while this step was being set up never starts it; one stopped during
   // it ends it at once.
   const onMissionAbort = () => { if (agentRunner) agentRunner.stop('the mission was stopped'); };
   if (mission && mission.signal) mission.signal.addEventListener('abort', onMissionAbort, { once: true });
   try {
     r = mission && mission.signal && mission.signal.aborted ? { status: 'stopped', reason: 'the mission was stopped', steps: [] } : await agentRunner.run(goal, { resume });
-  } catch (err) { r = { status: 'failed', reason: err.message }; } finally { clearInterval(stopPoll); if (mission && mission.signal) mission.signal.removeEventListener('abort', onMissionAbort); }
+  } catch (err) { r = { status: 'failed', reason: err.message }; } finally { clearInterval(stopPoll); try { if (stopWatch) stopWatch.close(); } catch {} if (mission && mission.signal) mission.signal.removeEventListener('abort', onMissionAbort); }
   try { journal.append(mission ? 'subgoal-end' : 'end', { status: r.status, reason: r.reason || '' }); } catch {}
   try { globalShortcut.unregister('Escape'); } catch {}
   { const t = readAgentTask(); if (t && t.taskId === taskId) writeAgentTask({ ...t, status: r.status }); }
